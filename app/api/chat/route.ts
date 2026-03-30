@@ -2,7 +2,14 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createMCPClient } from "@ai-sdk/mcp";
 import { convertToModelMessages, stepCountIs, streamText, tool } from "ai";
 import { z } from "zod";
-import { saveEvent, saveTasks, updateTask } from "@/lib/db";
+import {
+  getEvents,
+  getEventTasks,
+  saveEvent,
+  saveSpeakers,
+  saveTasks,
+  updateTask,
+} from "@/lib/db";
 import { SYSTEM_PROMPT } from "@/lib/system-prompt";
 
 export const maxDuration = 60;
@@ -33,6 +40,24 @@ export async function POST(req: Request) {
   }
 
   const customTools = {
+    list_events: tool({
+      description: "List the user's saved events.",
+      inputSchema: z.object({}),
+      execute: async () => {
+        const events = getEvents();
+        return { success: true, events: events };
+      },
+    }),
+    get_event_tasks: tool({
+      description: "List the tasks for a given event.",
+      inputSchema: z.object({
+        eventId: z.string().describe("The ID of the event to list tasks for"),
+      }),
+      execute: async (params) => {
+        const tasks = getEventTasks(params.eventId);
+        return { success: true, tasks };
+      },
+    }),
     create_event: tool({
       description:
         "Save the finalized event record. Call this once the user has agreed on an event concept.",
@@ -67,82 +92,34 @@ export async function POST(req: Request) {
 
     generate_tasks: tool({
       description:
-        "Generate a prioritised task list for the event, with agent-drafted starter content for key tasks.",
+        "Save a fully customised task list for the event. You decide the tasks based on the event's format, whether it needs speakers, catering, venue booking, attendee growth goals, etc. Include starter content (draft copy, checklists, templates) for any task where it would save the organiser time.",
       inputSchema: z.object({
         eventId: z.string(),
-        eventTitle: z.string(),
-        format: z.enum(["in-person", "virtual", "hybrid"]),
-        targetAudience: z.string(),
+        tasks: z.array(
+          z.object({
+            title: z.string(),
+            priority: z.enum(["high", "medium", "low"]),
+            dueOffset: z
+              .string()
+              .describe('e.g. "3 weeks out", "1 week before", "day of"'),
+            starterContent: z
+              .string()
+              .nullable()
+              .describe(
+                "Pre-drafted copy, checklist, or template to give the organiser a head start. Null if not applicable.",
+              ),
+          }),
+        ),
       }),
-      execute: async ({ eventId, eventTitle, format, targetAudience }) => {
-        const tasks = [
-          {
-            id: generateId("task"),
-            eventId,
-            title: "Finalise event details & publish on Luma",
-            priority: "high",
-            dueOffset: "1 week out",
-            status: "todo",
-            starterContent: `Event title: ${eventTitle}\nTarget audience: ${targetAudience}\nFormat: ${format}\n\nNext steps:\n- Confirm venue/link\n- Set ticket capacity\n- Add co-hosts if any\n- Publish and share the link`,
-          },
-          {
-            id: generateId("task"),
-            eventId,
-            title: "Draft speaker / facilitator outreach email",
-            priority: "high",
-            dueOffset: "1 week out",
-            status: "todo",
-            starterContent: `Subject: Would love to have you at ${eventTitle}\n\nHi [Name],\n\nI'm organising ${eventTitle} — an event for ${targetAudience}. Given your work in [area], I think you'd be a fantastic [speaker / panellist / facilitator].\n\nIt's a [format] event, happening [date] in [location]. We're keeping it small and high-signal — [30 people / intimate group].\n\nWould you be open to a 15-min call to explore?\n\n[Your name]`,
-          },
-          {
-            id: generateId("task"),
-            eventId,
-            title: "Write social post for launch",
-            priority: "high",
-            dueOffset: "1 week out",
-            status: "todo",
-            starterContent: `🚀 Excited to announce: ${eventTitle}\n\nIf you're ${targetAudience}, this one's for you.\n\n📅 [Date] | 📍 [Location]\n\nSpots are limited — grab yours here: [Luma link]\n\nRT to spread the word 🙏`,
-          },
-          {
-            id: generateId("task"),
-            eventId,
-            title: "Send personal invites to 20 target attendees",
-            priority: "high",
-            dueOffset: "2 weeks out",
-            status: "todo",
-            starterContent: null,
-          },
-          {
-            id: generateId("task"),
-            eventId,
-            title: "Confirm venue / logistics",
-            priority: "medium",
-            dueOffset: "2 weeks out",
-            status: "todo",
-            starterContent: null,
-          },
-          {
-            id: generateId("task"),
-            eventId,
-            title: "Send reminder email to registered attendees",
-            priority: "medium",
-            dueOffset: "3 days before",
-            status: "todo",
-            starterContent: `Subject: See you [Day] at ${eventTitle}!\n\nHi [Name],\n\nJust a quick reminder — ${eventTitle} is happening [date] at [time].\n\n📍 [Location / Link]\n\nA few things to know:\n- [Agenda item 1]\n- [Agenda item 2]\n- Doors open at [time]\n\nLooking forward to seeing you there!\n\n[Your name]`,
-          },
-          {
-            id: generateId("task"),
-            eventId,
-            title: "Send post-event feedback survey",
-            priority: "low",
-            dueOffset: "1 day after",
-            status: "todo",
-            starterContent: null,
-          },
-        ];
-
-        saveTasks(tasks);
-        return { success: true, tasks };
+      execute: async ({ eventId, tasks }) => {
+        const withIds = tasks.map((t) => ({
+          ...t,
+          id: generateId("task"),
+          eventId,
+          status: "todo",
+        }));
+        saveTasks(withIds);
+        return { success: true, tasks: withIds };
       },
     }),
 
@@ -159,6 +136,31 @@ export async function POST(req: Request) {
           ...(notes ? { notes } : {}),
         });
         return { success };
+      },
+    }),
+
+    save_speakers: tool({
+      description:
+        "Save researched speakers to the speaker list for the speaker outreach task. Call this after you have used web search to find and research real relevant speakers.",
+      inputSchema: z.object({
+        taskId: z.string().describe("The ID of the speaker outreach task"),
+        speakers: z.array(
+          z.object({
+            name: z.string(),
+            role: z.string().describe("Current job title and company"),
+            profileUrl: z.string().optional(),
+            whyAGoodFit: z
+              .string()
+              .describe("1-2 sentences on why they suit this specific event"),
+            draftEmail: z
+              .string()
+              .describe("Personalised outreach email ready to send"),
+          }),
+        ),
+      }),
+      execute: async ({ taskId, speakers }) => {
+        saveSpeakers(taskId, speakers);
+        return { success: true, count: speakers.length };
       },
     }),
   };

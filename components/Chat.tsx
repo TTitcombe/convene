@@ -4,16 +4,11 @@ import { useChat } from '@ai-sdk/react'
 import { DefaultChatTransport } from 'ai'
 import { useEffect, useRef, useState } from 'react'
 
-interface ToolResult {
-  toolName: string
-  result: unknown
-}
-
 interface Props {
-  onToolResult: (result: ToolResult) => void
+  onStatusChange: (status: string) => void
 }
 
-export default function Chat({ onToolResult }: Props) {
+export default function Chat({ onStatusChange }: Props) {
   const [input, setInput] = useState('')
   const { messages, sendMessage, status } = useChat({
     transport: new DefaultChatTransport({ api: '/api/chat' }),
@@ -22,19 +17,9 @@ export default function Chat({ onToolResult }: Props) {
   const isLoading = status === 'streaming' || status === 'submitted'
   const bottomRef = useRef<HTMLDivElement>(null)
 
-  // Detect tool results in assistant messages and bubble them up
   useEffect(() => {
-    for (const msg of messages) {
-      if (msg.role !== 'assistant' || !msg.parts) continue
-      for (const part of msg.parts) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const p = part as any
-        if (p.type?.startsWith('tool-') && p.state === 'output' && p.toolName && p.output != null) {
-          onToolResult({ toolName: p.toolName, result: p.output })
-        }
-      }
-    }
-  }, [messages, onToolResult])
+    onStatusChange(status)
+  }, [status, onStatusChange])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -49,7 +34,6 @@ export default function Chat({ onToolResult }: Props) {
 
   return (
     <div className="flex flex-col h-full">
-      {/* Messages */}
       <div className="flex-1 overflow-y-auto px-4 py-6 space-y-4">
         {messages.length === 0 && (
           <div className="text-center text-zinc-400 text-sm mt-16">
@@ -65,25 +49,21 @@ export default function Chat({ onToolResult }: Props) {
             {(msg.parts as any[])?.map((part: any, i: number) => {
               if (part.type === 'text' && part.text) {
                 return (
-                  <div
-                    key={i}
-                    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                  >
-                    <div
-                      className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
-                        msg.role === 'user'
-                          ? 'bg-zinc-900 text-white rounded-br-sm'
-                          : 'bg-white border border-zinc-200 text-zinc-800 rounded-bl-sm shadow-sm'
-                      }`}
-                    >
+                  <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                    <div className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
+                      msg.role === 'user'
+                        ? 'bg-zinc-900 text-white rounded-br-sm'
+                        : 'bg-white border border-zinc-200 text-zinc-800 rounded-bl-sm shadow-sm'
+                    }`}>
                       {part.text}
                     </div>
                   </div>
                 )
               }
 
-              if (part.type?.startsWith('tool-') && part.toolName) {
-                const { toolName, state } = part
+              if (part.type?.startsWith('tool-')) {
+                const toolName = part.toolName ?? part.type.slice(5)
+                const state = part.state
                 const labelMap: Record<string, string> = {
                   create_event: '📋 Creating your event...',
                   generate_tasks: '✅ Generating task list...',
@@ -92,11 +72,9 @@ export default function Chat({ onToolResult }: Props) {
                 const label = labelMap[toolName]
 
                 if (!label) {
-                  return state === 'input-streaming' || state === 'input' ? (
+                  return (state === 'input-streaming' || state === 'input') ? (
                     <div key={i} className="flex justify-start">
-                      <div className="text-xs text-zinc-400 italic px-1">
-                        🌐 Scanning Luma for trending events...
-                      </div>
+                      <div className="text-xs text-zinc-400 italic px-1">🌐 Scanning Luma for trending events...</div>
                     </div>
                   ) : null
                 }
@@ -130,7 +108,6 @@ export default function Chat({ onToolResult }: Props) {
         <div ref={bottomRef} />
       </div>
 
-      {/* Input */}
       <div className="border-t border-zinc-200 bg-white px-4 py-3">
         <form onSubmit={handleSubmit} className="flex gap-2">
           <input

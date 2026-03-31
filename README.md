@@ -20,6 +20,8 @@ I focused on:
 There is a lot to when running events: follow-ups, marketing, booking event space, catering, merch...
 Almost all of these actions can be automated.
 
+![App screenshot](./content/app_screenshot.png)
+
 ## Getting started
 
 If you really want to run it...
